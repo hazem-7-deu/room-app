@@ -1,0 +1,172 @@
+name: Build Room APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Write Android project
+        run: |
+          set -e
+          mkdir -p app/src/com/hazem/room app/res/drawable app/res/values
+
+          cat > app/AndroidManifest.xml <<'XMLEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.hazem.room">
+            <uses-permission android:name="android.permission.INTERNET" />
+            <application
+              android:label="@string/app_name"
+              android:icon="@drawable/ic_launcher"
+              android:theme="@android:style/Theme.NoTitleBar"
+              android:hardwareAccelerated="true">
+              <activity
+                android:name=".MainActivity"
+                android:exported="true"
+                android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
+                android:windowSoftInputMode="adjustResize">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN" />
+                  <category android:name="android.intent.category.LAUNCHER" />
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          XMLEOF
+
+          cat > app/res/values/strings.xml <<'XMLEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+            <string name="app_name">أوضة</string>
+          </resources>
+          XMLEOF
+
+          cat > app/src/com/hazem/room/MainActivity.java <<'JAVAEOF'
+          package com.hazem.room;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.view.KeyEvent;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class MainActivity extends Activity {
+            private WebView web;
+            private static final String URL = "https://hazem-7-deu.github.io/room/";
+
+            @Override
+            protected void onCreate(Bundle state) {
+              super.onCreate(state);
+              web = new WebView(this);
+              WebSettings s = web.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setDatabaseEnabled(true);
+              s.setUseWideViewPort(true);
+              s.setLoadWithOverviewMode(true);
+              s.setSupportZoom(false);
+              s.setMediaPlaybackRequiresUserGesture(false);
+              web.setWebViewClient(new WebViewClient());
+              web.setWebChromeClient(new WebChromeClient());
+              setContentView(web);
+              if (state != null) {
+                web.restoreState(state);
+              } else {
+                web.loadUrl(URL);
+              }
+            }
+
+            @Override
+            protected void onSaveInstanceState(Bundle out) {
+              super.onSaveInstanceState(out);
+              if (web != null) web.saveState(out);
+            }
+
+            @Override
+            public boolean onKeyDown(int code, KeyEvent e) {
+              if (code == KeyEvent.KEYCODE_BACK && web != null && web.canGoBack()) {
+                web.goBack();
+                return true;
+              }
+              return super.onKeyDown(code, e);
+            }
+          }
+          JAVAEOF
+
+      - name: Draw icon
+        run: |
+          set -e
+          convert -size 192x192 xc:'#0b141a' \
+            -fill '#00a884' -draw 'roundrectangle 16,16 176,176 44,44' \
+            -fill '#0b141a' -draw 'roundrectangle 52,58 140,116 20,20' \
+            -fill '#0b141a' -draw 'polygon 66,116 66,136 92,116' \
+            app/res/drawable/ic_launcher.png
+          file app/res/drawable/ic_launcher.png
+
+      - name: Build unsigned APK
+        run: |
+          set -e
+          SDK="$ANDROID_HOME"
+          BT="$(ls -d $SDK/build-tools/* | sort -V | tail -1)"
+          PLAT="$(ls -d $SDK/platforms/android-* | sort -V | tail -1)"
+          echo "build-tools: $BT"
+          echo "platform: $PLAT"
+          mkdir -p build/gen build/classes build/dex
+
+          "$BT/aapt2" compile --dir app/res -o build/res.zip
+          "$BT/aapt2" link -o build/base.apk \
+            -I "$PLAT/android.jar" \
+            --manifest app/AndroidManifest.xml \
+            -R build/res.zip \
+            --java build/gen \
+            --min-sdk-version 21 \
+            --target-sdk-version 34 \
+            --version-code 1 --version-name 1.0
+
+          javac -source 17 -target 17 -classpath "$PLAT/android.jar" \
+            -d build/classes app/src/com/hazem/room/MainActivity.java build/gen/com/hazem/room/R.java
+
+          "$BT/d8" --lib "$PLAT/android.jar" --min-api 21 --output build/dex build/classes/com/hazem/room/*.class
+
+          cd build/dex && zip -q ../base.apk classes.dex && cd ../..
+
+          "$BT/zipalign" -f 4 build/base.apk build/aligned.apk
+
+      - name: Sign APK
+        run: |
+          set -e
+          SDK="$ANDROID_HOME"
+          BT="$(ls -d $SDK/build-tools/* | sort -V | tail -1)"
+          keytool -genkeypair -keystore build/room.jks -alias room \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass roompass123 -keypass roompass123 \
+            -dname "CN=Room, OU=App, O=Hazem, L=Cairo, C=EG" >/dev/null 2>&1
+          "$BT/apksigner" sign --ks build/room.jks --ks-pass pass:roompass123 \
+            --key-pass pass:roompass123 --out room.apk build/aligned.apk
+          "$BT/apksigner" verify --print-certs room.apk | head -5
+          ls -l room.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: أوضة
+          body: |
+            تطبيق الأوضة: نفس الصفحة بنفس الرسايل، بيفتح على https://hazem-7-deu.github.io/room/
+            حمّل room.apk وثبته على الأندرويد.
+          files: room.apk
