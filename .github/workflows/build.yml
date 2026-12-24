@@ -161,6 +161,7 @@ jobs:
             --manifest app/AndroidManifest.xml \
             -R build/res.zip \
             --java build/gen \
+            --auto-add-overlay \
             --min-sdk-version 21 \
             --target-sdk-version 34 \
             --version-code 1 --version-name 1.0
