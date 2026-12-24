@@ -128,35 +128,157 @@ jobs:
         run: |
           set -e
           python3 - <<'PYEOF'
-          import zlib, struct
+          import zlib, struct, math
+
           W = H = 192
-          px = [[(11, 20, 26, 255) for _ in range(W)] for _ in range(H)]
+          S = 4                      # supersample factor
+          N = W * S
 
-          def rr(x0, y0, x1, y1, r, c):
-              for y in range(y0, y1 + 1):
-                  for x in range(x0, x1 + 1):
-                      dx = min(x - x0, x1 - x)
-                      dy = min(y - y0, y1 - y)
-                      if dx < r and dy < r and (r - dx) ** 2 + (r - dy) ** 2 > r * r:
-                          continue
-                      px[y][x] = c
+          # gradient stops (header disc): radial at 32% 26%
+          CX, CY = 0.32 * N, 0.26 * N
+          MAXD = max(math.hypot(x - CX, y - CY) for x in (0, N) for y in (0, N))
+          STOPS = [(0.00, (0xa9, 0x9b, 0xff)),
+                   (0.40, (0x7c, 0x5c, 0xff)),
+                   (0.72, (0x4f, 0x6b, 0xff)),
+                   (1.00, (0x2f, 0x4f, 0xe0))]
 
-          rr(16, 16, 176, 176, 44, (0, 168, 132, 255))
-          rr(52, 58, 140, 116, 20, (11, 20, 26, 255))
-          for y in range(116, 138):
-              for x in range(66, 94):
-                  if x <= 66 + (y - 116):
-                      px[y][x] = (11, 20, 26, 255)
 
-          raw = b"".join(b"\x00" + bytes(v for p in row for v in p) for row in px)
+          def grad(t):
+              t = max(0.0, min(1.0, t))
+              for i in range(len(STOPS) - 1):
+                  a, ca = STOPS[i]
+                  b, cb = STOPS[i + 1]
+                  if t <= b:
+                      k = 0 if b == a else (t - a) / (b - a)
+                      return tuple(int(ca[j] + (cb[j] - ca[j]) * k) for j in range(3))
+              return STOPS[-1][1]
+
+
+          # squircle mask
+          R = 42.0 * S
+          X0, Y0, X1, Y1 = 0.0, 0.0, N - 1.0, N - 1.0
+
+
+          def inside_squircle(x, y):
+              dx = min(x - X0, X1 - x)
+              dy = min(y - Y0, Y1 - y)
+              if dx < 0 or dy < 0:
+                  return 1e9
+              if dx >= R or dy >= R:
+                  return -1.0
+              return math.hypot(R - dx, R - dy) - R          # <0 inside, >0 outside
+
+
+          # flask geometry in SVG 24x24 units
+          SCALE = (W * 0.66) / 24.0 * S
+          OX = (N - 24 * SCALE) / 2.0
+          OY = (N - 24 * SCALE) / 2.0
+
+          OUTLINE = [(10.4, 3.7), (10.4, 8.7), (5.5, 17.7), (6.6, 19.85), (7.6, 20.2),
+                     (16.4, 20.2), (17.4, 19.85), (18.5, 17.7), (13.6, 8.7), (13.6, 3.7)]
+          BAR = [(9.2, 3.5), (14.8, 3.5)]
+          LIQUID = [(7.7, 14.9), (16.3, 14.9), (17.7, 17.8), (16.3, 20.0),
+                    (7.7, 20.0), (6.3, 17.8)]
+          BUBBLES = [((10.5, 11.2), 0.95), ((13.1, 12.4), 0.6)]
+          SW = 0.85                       # stroke half-width in svg units
+
+
+          def seg_dist(px, py, a, b):
+              ax, ay = a
+              bx, by = b
+              vx, vy = bx - ax, by - ay
+              wx, wy = px - ax, py - ay
+              L2 = vx * vx + vy * vy
+              t = 0.0 if L2 == 0 else max(0.0, min(1.0, (wx * vx + wy * vy) / L2))
+              return math.hypot(px - (ax + t * vx), py - (ay + t * vy))
+
+
+          def in_poly(px, py, poly):
+              c = False
+              j = len(poly) - 1
+              for i in range(len(poly)):
+                  xi, yi = poly[i]
+                  xj, yj = poly[j]
+                  if (yi > py) != (yj > py) and px < (xj - xi) * (py - yi) / (yj - yi) + xi:
+                      c = not c
+                  j = i
+              return c
+
+
+          buf = []
+          for y in range(N):
+              row = bytearray()
+              for x in range(N):
+                  px, py = x + 0.5, y + 0.5
+                  d = inside_squircle(px, py)
+                  if d > 0:
+                      row += b"\x00\x00\x00\x00"
+                      continue
+                  t = math.hypot(px - CX, py - CY) / MAXD
+                  r, g, b = grad(t)
+                  # subtle top-left light and bottom-right shade
+                  shade = 1.0 + 0.10 * (1 - (px + py) / (2 * N)) - 0.08 * ((px + py) / (2 * N))
+                  r = min(255, int(r * shade)); g = min(255, int(g * shade)); b = min(255, int(b * shade))
+                  # white rim just inside the edge
+                  if d > -1.6 * S / 2:
+                      k = 0.12
+                      r = int(r + (255 - r) * k); g = int(g + (255 - g) * k); b = int(b + (255 - b) * k)
+
+                  # flask: convert to svg units
+                  sx = (px - OX) / SCALE
+                  sy = (py - OY) / SCALE
+                  alpha = 0.0
+                  # stroke outline
+                  dd = min(seg_dist(sx, sy, OUTLINE[i], OUTLINE[i + 1]) for i in range(len(OUTLINE) - 1))
+                  dd = min(dd, seg_dist(sx, sy, BAR[0], BAR[1]))
+                  if dd <= SW:
+                      alpha = 1.0
+                  # liquid fill
+                  if in_poly(sx, sy, LIQUID):
+                      alpha = max(alpha, 0.42)
+                  # bubbles
+                  for (bc, br) in BUBBLES:
+                      if math.hypot(sx - bc[0], sy - bc[1]) <= br:
+                          alpha = 1.0
+                  if alpha > 0:
+                      r = int(r + (255 - r) * alpha)
+                      g = int(g + (255 - g) * alpha)
+                      b = int(b + (255 - b) * alpha)
+                  row += bytes((r, g, b, 255))
+              buf.append(bytes(row))
+
+          # downsample SxS
+          out = []
+          for y in range(H):
+              row = bytearray()
+              for x in range(W):
+                  rs = gs = bs = as_ = 0
+                  for j in range(S):
+                      base = (y * S + j) * N * 4 + x * S * 4
+                      src = buf[y * S + j]
+                      for i in range(S):
+                          o = (x * S + i) * 4
+                          a = src[o + 3]
+                          rs += src[o] * a; gs += src[o + 1] * a; bs += src[o + 2] * a; as_ += a
+                  n = S * S
+                  if as_ == 0:
+                      row += b"\x00\x00\x00\x00"
+                  else:
+                      row += bytes((rs // as_, gs // as_, bs // as_, as_ // n))
+              out.append(bytes(row))
+
+          raw = b"".join(b"\x00" + r for r in out)
+
 
           def chunk(t, d):
               return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+
 
           png = (b"\x89PNG\r\n\x1a\n"
                  + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 6, 0, 0, 0))
                  + chunk(b"IDAT", zlib.compress(raw, 9))
                  + chunk(b"IEND", b""))
+
           open("app/res/drawable/ic_launcher.png", "wb").write(png)
           print("icon bytes", len(png))
           PYEOF
@@ -180,7 +302,7 @@ jobs:
             --auto-add-overlay \
             --min-sdk-version 21 \
             --target-sdk-version 34 \
-            --version-code 3 --version-name 1.2
+            --version-code 4 --version-name 1.3
 
           javac -source 17 -target 17 -classpath "$PLAT/android.jar" \
             -d build/classes app/src/com/hazem/room/MainActivity.java build/gen/com/hazem/room/R.java
@@ -225,10 +347,10 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.2.0
-          name: أوضة
+          tag_name: v1.3.0
+          name: المختبر
           body: |
-            تطبيق المختبر، نسخة 1.2: بيفتح على https://room.geshhazem11.workers.dev/
+            تطبيق المختبر، نسخة 1.3: بيفتح على https://room.geshhazem11.workers.dev/
             بيسيب الدخول محفوظ، فمش هتكتب عبارة المرور غير مرة واحدة.
+            بيبعت صورة أو ملف أو فيديو صغير في الأوضة، والأيقونة بقت شعار المختبر.
             حمّل room.apk وثبته على الأندرويد.
-          files: room.apk
