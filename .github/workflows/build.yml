@@ -111,12 +111,39 @@ jobs:
       - name: Draw icon
         run: |
           set -e
-          convert -size 192x192 xc:'#0b141a' \
-            -fill '#00a884' -draw 'roundrectangle 16,16 176,176 44,44' \
-            -fill '#0b141a' -draw 'roundrectangle 52,58 140,116 20,20' \
-            -fill '#0b141a' -draw 'polygon 66,116 66,136 92,116' \
-            app/res/drawable/ic_launcher.png
-          file app/res/drawable/ic_launcher.png
+          python3 - <<'PYEOF'
+          import zlib, struct
+          W = H = 192
+          px = [[(11, 20, 26, 255) for _ in range(W)] for _ in range(H)]
+
+          def rr(x0, y0, x1, y1, r, c):
+              for y in range(y0, y1 + 1):
+                  for x in range(x0, x1 + 1):
+                      dx = min(x - x0, x1 - x)
+                      dy = min(y - y0, y1 - y)
+                      if dx < r and dy < r and (r - dx) ** 2 + (r - dy) ** 2 > r * r:
+                          continue
+                      px[y][x] = c
+
+          rr(16, 16, 176, 176, 44, (0, 168, 132, 255))
+          rr(52, 58, 140, 116, 20, (11, 20, 26, 255))
+          for y in range(116, 138):
+              for x in range(66, 94):
+                  if x <= 66 + (y - 116):
+                      px[y][x] = (11, 20, 26, 255)
+
+          raw = b"".join(b"\x00" + bytes(v for p in row for v in p) for row in px)
+
+          def chunk(t, d):
+              return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+
+          png = (b"\x89PNG\r\n\x1a\n"
+                 + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 6, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(raw, 9))
+                 + chunk(b"IEND", b""))
+          open("app/res/drawable/ic_launcher.png", "wb").write(png)
+          print("icon bytes", len(png))
+          PYEOF
 
       - name: Build unsigned APK
         run: |
