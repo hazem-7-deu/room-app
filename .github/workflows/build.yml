@@ -175,18 +175,35 @@ jobs:
 
           "$BT/zipalign" -f 4 build/base.apk build/aligned.apk
 
+      - name: Restore signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          mkdir -p build
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > build/room.p12
+            echo "restored stored keystore"
+          else
+            echo "no stored keystore; generating one for this build only"
+          fi
+
       - name: Sign APK
+        env:
+          KS_PASS: ${{ secrets.KEYSTORE_PASS }}
         run: |
           set -e
-          SDK="$ANDROID_HOME"
-          BT="$(ls -d $SDK/build-tools/* | sort -V | tail -1)"
-          keytool -genkeypair -keystore build/room.jks -alias room \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass roompass123 -keypass roompass123 \
-            -dname "CN=Room, OU=App, O=Hazem, L=Cairo, C=EG" >/dev/null 2>&1
-          "$BT/apksigner" sign --ks build/room.jks --ks-pass pass:roompass123 \
-            --key-pass pass:roompass123 --out room.apk build/aligned.apk
-          "$BT/apksigner" verify --print-certs room.apk | head -5
+          BT="$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)"
+          PASS="${KS_PASS:-roompass123}"
+          KS=build/room.p12
+          if [ ! -f "$KS" ]; then
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -alias room \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$PASS" -keypass "$PASS" \
+              -dname "CN=Room, OU=App, O=Hazem, L=Cairo, C=EG" >/dev/null 2>&1
+          fi
+          "$BT/apksigner" sign --ks "$KS" --ks-pass "pass:$PASS" --key-pass "pass:$PASS" \
+            --out room.apk build/aligned.apk
+          "$BT/apksigner" verify --print-certs room.apk | head -6
           ls -l room.apk
 
       - name: Publish release
