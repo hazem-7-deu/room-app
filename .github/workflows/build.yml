@@ -28,6 +28,8 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.hazem.room">
             <uses-permission android:name="android.permission.INTERNET" />
+            <uses-permission android:name="android.permission.RECORD_AUDIO" />
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
             <application
               android:label="@string/app_name"
               android:icon="@drawable/ic_launcher"
@@ -57,10 +59,14 @@ jobs:
           cat > app/src/com/hazem/room/MainActivity.java <<'JAVAEOF'
           package com.hazem.room;
 
+          import android.Manifest;
           import android.app.Activity;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
           import android.os.Bundle;
           import android.view.KeyEvent;
           import android.webkit.CookieManager;
+          import android.webkit.PermissionRequest;
           import android.webkit.WebChromeClient;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
@@ -68,6 +74,7 @@ jobs:
 
           public class MainActivity extends Activity {
             private WebView web;
+            private PermissionRequest pendingMic;
             private static final String URL = "https://room.geshhazem11.workers.dev/";
 
             @Override
@@ -91,12 +98,45 @@ jobs:
                   CookieManager.getInstance().flush();
                 }
               });
-              web.setWebChromeClient(new WebChromeClient());
+              web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+              runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                  boolean audio = false;
+                  for (String r : request.getResources()) {
+                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) audio = true;
+                  }
+                  if (!audio) { request.deny(); return; }
+                  if (Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    request.grant(new String[]{ PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                  } else {
+                    pendingMic = request;
+                    requestPermissions(new String[]{ Manifest.permission.RECORD_AUDIO }, 7);
+                  }
+                }
+              });
+            }
+          });
               setContentView(web);
               if (state != null) {
                 web.restoreState(state);
               } else {
                 web.loadUrl(URL);
+              }
+            }
+
+            @Override
+            public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+              super.onRequestPermissionsResult(code, perms, res);
+              if (code == 7 && pendingMic != null) {
+                if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
+                  pendingMic.grant(new String[]{ PermissionRequest.RESOURCE_AUDIO_CAPTURE });
+                } else {
+                  pendingMic.deny();
+                }
+                pendingMic = null;
               }
             }
 
@@ -302,7 +342,7 @@ jobs:
             --auto-add-overlay \
             --min-sdk-version 21 \
             --target-sdk-version 34 \
-            --version-code 5 --version-name 1.3.1
+            --version-code 6 --version-name 1.4.0
 
           javac -source 17 -target 17 -classpath "$PLAT/android.jar" \
             -d build/classes app/src/com/hazem/room/MainActivity.java build/gen/com/hazem/room/R.java
@@ -347,11 +387,15 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.3.1
+          tag_name: v1.4.0
           name: المختبر
           body: |
-            تطبيق المختبر، نسخة 1.3.1: بيفتح على https://room.geshhazem11.workers.dev/
-            بيسيب الدخول محفوظ، فمش هتكتب عبارة المرور غير مرة واحدة.
-            بيبعت صورة أو ملف أو فيديو صغير في الأوضة، والأيقونة بقت شعار المختبر.
-            حمّل room.apk وثبته على الأندرويد.
+            تطبيق المختبر، نسخة 1.4.0:
+            - الخط في الأوضة بقى أكبر وأوضح.
+            - زرار الإرسال بقى على اليمين، وجنبه زرار المايك.
+            - رسائل صوتية: دوس المايك، هيعد الثواني، وابعت. الرسالة بتظهر بزرار تشغيل وموجة ومدة.
+            - خلفية الأوضة بقت صورة حقيقية (تليسكوب تحت النجوم).
+            - إنستنكت بقى يرد في الأوضة على طول.
+            بيشتغل على https://room.geshhazem11.workers.dev/ والدخول بيفضل محفوظ.
+            حمّل room.apk وثبته على الأندرويد — بيتثبت فوق النسخة القديمة من غير ما تمسحها.
           files: room.apk
